@@ -11,6 +11,7 @@ class MobileNetV3SmallLSTM(nn.Module):
         num_layers: int = 1,
         dropout: float = 0.0,
         pretrained: bool = True,
+        classifier_dropout: float = 0.0,
     ):
         super().__init__()
 
@@ -30,7 +31,11 @@ class MobileNetV3SmallLSTM(nn.Module):
             dropout=dropout if num_layers > 1 else 0.0,
         )
 
+        self.attention = nn.Linear(hidden_size, 1, bias=False)
+
         self.classifier = nn.Linear(hidden_size, num_classes)
+
+        self.classifier_dropout = nn.Dropout(classifier_dropout)
 
     def forward(self, x):
         """
@@ -45,10 +50,15 @@ class MobileNetV3SmallLSTM(nn.Module):
 
         x = x.view(b, t, self.feature_dim)
 
-        lstm_out, (h_n, c_n) = self.lstm(x)
+        lstm_out, _ = self.lstm(x)
 
-        #poslední hidden stav poslední LSTM vrstvy
-        x = h_n[-1]
+        attention_scores = self.attention(lstm_out)
+
+        attention_weights = torch.softmax(attention_scores, dim=1)
+
+        x = torch.sum(attention_weights * lstm_out, dim=1)
+
+        x = self.classifier_dropout(x)
 
         logits = self.classifier(x)
         return logits

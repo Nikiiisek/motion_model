@@ -122,12 +122,21 @@ def main():
 
     parser = ArgumentParser()
     parser.add_argument("--seed", type=int, default=456)
+    parser.add_argument("--batch-size", type=int, default=12)
     parser.add_argument("--weighted-loss", action="store_true")
     parser.add_argument("--validation-only", action="store_true")
     parser.add_argument("--learning-rate", type=float, default=default_learning_rate)
     parser.add_argument("--weight-decay", type=float, default=0.0)
+    parser.add_argument("--classifier-dropout", type=float, default=0.0)
     parser.add_argument("--brightness-contrast", action="store_true")
     args = parser.parse_args()
+
+    if not 0.0 <= args.classifier_dropout < 1.0:
+        parser.error("--classifier-dropout must be in the range [0.0, 1.0).")
+
+    if not args.validation_only:
+        parser.error("--validation-only is required during Attention experiments.")
+
     seed = args.seed
     augmentation = "brightness_contrast" if args.brightness_contrast else "none"
 
@@ -152,7 +161,7 @@ def main():
     class_names = ["J", "O", "P", "T"]
     num_classes = len(class_names)
 
-    batch_size = 12
+    batch_size = args.batch_size
     num_workers = 0
     num_epochs = 10
     learning_rate = args.learning_rate
@@ -222,7 +231,8 @@ def main():
 
     model = MobileNetV3SmallLSTM(
         num_classes=num_classes,
-        pretrained=True
+        pretrained=True,
+        classifier_dropout=args.classifier_dropout
     ).to(device)
 
     criterion = nn.CrossEntropyLoss()
@@ -256,10 +266,10 @@ def main():
     best_epoch = 0
 
     dataset_version = "split_subject_v3_224"
-    experiment_name = f"batch12_seed{seed}_10ep_224"
+    experiment_name = f"batch{batch_size}_seed{seed}_10ep_224"
 
     if args.weighted_loss:
-        experiment_name = f"batch12_seed{seed}_weighted_10ep_224"
+        experiment_name = f"batch{batch_size}_seed{seed}_weighted_10ep_224"
 
     if learning_rate != default_learning_rate:
         experiment_name = f"{experiment_name}_lr{learning_rate}"
@@ -270,6 +280,9 @@ def main():
     if args.brightness_contrast:
         experiment_name = f"{experiment_name}_{augmentation}"
 
+    if args.classifier_dropout > 0.0:
+        experiment_name = f"{experiment_name}_classifier_dropout{args.classifier_dropout}"
+
     report_root = Path(
         "/home/nikol/Documents/motion_model/motion_models/reports"
     )
@@ -277,7 +290,7 @@ def main():
     report_dir = (
         report_root
         / dataset_version
-        / "mobilenetv3_lstm_224"
+        / "mobilenetv3_lstm_attention_224"
         / experiment_name
     )
 
@@ -298,7 +311,12 @@ def main():
         "dataset_version": dataset_version,
         "dataset_path": str(data_root),
         "split_type": "subject_independent",
-        "model": "MobileNetV3Small_LSTM",
+        "model": "MobileNetV3Small_LSTM_Attention",
+        "attention": True,
+        "attention_type": "temporal_linear_pooling",
+        "attention_bias": False,
+        "classifier_dropout": args.classifier_dropout,
+        "validation_only": args.validation_only,
         "classes": class_names,
         "num_classes": num_classes,
         "num_frames": 16,
@@ -451,7 +469,7 @@ def main():
     with open(log_path, "w") as f:
         f.write(f"Dataset version: {dataset_version}\n")
         f.write(f"Experiment: {experiment_name}\n")
-        f.write("Model: MobileNetV3Small + LSTM\n")
+        f.write("Model: MobileNetV3Small + LSTM + Temporal Attention\n")
         f.write(f"Augmentation: {augmentation}\n")
         f.write("Input size: 224x224\n")
         f.write(f"Epochs: {num_epochs}\n")
@@ -524,12 +542,12 @@ def main():
 
 
 # Cesta k centrálnímu CSV se všemi experimenty
-    csv_path = report_root / "experiments_v3.csv"
+    csv_path = report_root / "experiments_v3_attention.csv"
 
 
     experiment_data = {
         "dataset": dataset_version,
-        "model": "MobileNetV3Small_LSTM",
+        "model": "MobileNetV3Small_LSTM_Attention",
         "experiment": experiment_name,
         "augmentation": augmentation,
         "epochs": num_epochs,
