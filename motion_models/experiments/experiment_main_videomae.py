@@ -134,7 +134,15 @@ def main():
         type=Path,
         required=True,
         help="Path to the processed E12 dataset containing 'train', 'val', and 'test' directories.",)
+    parser.add_argument("--init-checkpoint", type=Path)
+    parser.add_argument("--last-block-lr",type=float)
     args = parser.parse_args()
+
+    if args.last_block_lr is not None:
+        if args.init_checkpoint is None:
+            parser.error("--last-block-lr requires --init-checkpoint.")
+        if not 0 < args.last_block_lr < args.learning_rate:
+            parser.error("--last-block-lr must be positive and smaller than --learning-rate.")
 
     if not args.validation_only:
         parser.error("--validation-only is required for E12.")
@@ -235,8 +243,21 @@ def main():
             Path.home() / "Documents/model_weights/videomae_v2"
             / "vit_s_k710_dl_from_giant.pth"
         ),
-        num_classes=num_classes
-    ).to(device)
+        num_classes=num_classes,
+        train_last_block=args.last_block_lr is not None,
+    )
+
+    if args.init_checkpoint is not None:
+        model.load_state_dict(
+            torch.load(
+                args.init_checkpoint.expanduser(),
+                map_location="cpu",
+                weights_only=True,
+            ),
+            strict=True,
+        )
+
+    model = model.to(device)
 
     criterion = nn.CrossEntropyLoss()
 
@@ -250,10 +271,20 @@ def main():
         class_weights = train_class_counts.sum() / (num_classes * train_class_counts)
         train_criterion = nn.CrossEntropyLoss(weight=class_weights)
 
+    parametr_groups = [
+        {"params": model.model.head.parameters()},
+    ]
+
+    if args.last_block_lr is not None:
+        parametr_groups.append({
+            "params": model.model.blocks[-1].parameters(),
+            "lr": args.last_block_lr,
+        })
+
     optimizer = torch.optim.Adam(
-        model.model.head.parameters(),
+        parametr_groups,
         lr=learning_rate,
-        weight_decay=args.weight_decay
+        weight_decay=args.weight_decay,
     )
 
     scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
@@ -283,6 +314,14 @@ def main():
     if args.brightness_contrast:
         experiment_name = f"{experiment_name}_{augmentation}"
 
+    if args.init_checkpoint is not None:
+        if args.last_block_lr is None:
+            experiment_name = f"head_only_{experiment_name}_init{args.init_checkpoint.stem}"
+        else:
+            experiment_name = (
+                f"last_block_{experiment_name}_block_lr{args.last_block_lr:g}"
+                )
+
     report_root = Path(__file__).resolve().parents[1] / "reports"
 
     report_dir = (
@@ -310,7 +349,8 @@ def main():
         "dataset_path": str(data_root),
         "split_type": "subject_independent",
         "model": "VideoMAEv2Small",
-        "encoder_frozen": True,
+        "encoder_frozen": args.last_block_lr is None,
+        "last_block_lr": args.last_block_lr,
         "validation_only": args.validation_only,
         "classes": class_names,
         "num_classes": num_classes,
@@ -368,7 +408,14 @@ def main():
             "val_macro_f1": val_macro_f1,
         })
 
-        if val_loss < best_val_loss:
+        if args.init_checkpoint is not None:
+            is_best = val_macro_f1 > best_val_macro_f1 or (
+                val_macro_f1 == best_val_macro_f1 and val_loss < best_val_loss
+                )
+        else:
+            is_best = val_loss < best_val_loss
+
+        if is_best:
             best_val_loss = val_loss
             best_val_acc = val_acc
             best_val_macro_f1 = val_macro_f1

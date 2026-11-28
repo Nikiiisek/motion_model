@@ -12,6 +12,8 @@ class VideoMAEV2Small(nn.Module):
         source_dir: Path,
         checkpoint_path: Path,
         num_classes: int = 4,
+        *,
+        train_last_block: bool = False,
     ):
         super().__init__()
 
@@ -44,14 +46,24 @@ class VideoMAEV2Small(nn.Module):
         )
         self.model.load_state_dict(weights, strict=True)
         self.model.reset_classifier(num_classes)
+        self.train_last_block = train_last_block
+
         self.model.requires_grad_(False)
         self.model.head.requires_grad_(True)
+
+        if self.train_last_block:
+            self.model.blocks[-1].requires_grad_(True)
+
         self.train(self.training)
 
     def train(self, mode: bool = True):
         super().train(mode)
         self.model.eval()
         self.model.head.train(mode)
+
+        if self.train_last_block:
+            self.model.blocks[-1].train(mode)
+
         return self
 
     def forward(self, clips: torch.Tensor) -> torch.Tensor:
